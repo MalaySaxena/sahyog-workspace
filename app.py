@@ -2370,4 +2370,362 @@ elif workspace == "Analytics":
                 df_filtered = df_filtered[df_filtered['AMC Name'].isin(selected_amcs)]
             if selected_codes:
                 df_filtered = df_filtered[df_filtered['Code_Str'].isin(selected_codes)]
-            if selected_asset_class != "
+            if selected_asset_class != "All":
+                df_filtered = df_filtered[df_filtered['Asset Class'] == selected_asset_class]
+            if scheme_search.strip():
+                df_filtered = df_filtered[df_filtered['Mutual Fund Scheme Name'].str.contains(scheme_search.strip(), case=False, na=False)]
+            df_filtered = df_filtered[(df_filtered['Brokerage Weight'] >= weight_range[0]) & (df_filtered['Brokerage Weight'] <= weight_range[1])]
+
+            if aum_filter == "≥ ₹1 Cr":
+                df_filtered = df_filtered[df_filtered['Current AUM Total (₹)'] >= 10000000]
+            elif aum_filter == "₹50L – ₹1 Cr":
+                df_filtered = df_filtered[(df_filtered['Current AUM Total (₹)'] >= 5000000) & (df_filtered['Current AUM Total (₹)'] < 10000000)]
+            elif aum_filter == "₹10L – ₹50L":
+                df_filtered = df_filtered[(df_filtered['Current AUM Total (₹)'] >= 1000000) & (df_filtered['Current AUM Total (₹)'] < 5000000)]
+            elif aum_filter == "< ₹10L":
+                df_filtered = df_filtered[df_filtered['Current AUM Total (₹)'] < 1000000]
+            elif aum_filter == "< ₹2L":
+                df_filtered = df_filtered[df_filtered['Current AUM Total (₹)'] < 200000]
+
+            if quadrant_filter != "All":
+                df_filtered = df_filtered[df_filtered['Performance Quadrant'] == quadrant_filter]
+
+            filt_aum = df_filtered['Current AUM Total (₹)'].sum()
+            filt_inv = df_filtered['Invested Total (₹)'].sum()
+            filt_gain = filt_aum - filt_inv
+            filt_gain_pct = (filt_gain / filt_inv * 100) if filt_inv > 0 else 0.0
+            avg_weight_factor = (df_filtered['Weighted AUM (₹)'].sum() / filt_aum) if filt_aum > 0 else 1.0
+
+            m1, m2, m3, m4, m5 = st.columns(5)
+            m1.metric("AUM", f"₹{filt_aum:,.0f}")
+            m2.metric("Invested", f"₹{filt_inv:,.0f}")
+            m3.metric("Gain", f"₹{filt_gain:,.0f}", f"{filt_gain_pct:+.1f}%")
+            m4.metric("Avg Weight", f"{avg_weight_factor:.3f}")
+            m5.metric("Schemes", f"{len(df_filtered)}")
+
+            sub1, sub2, sub3, sub4, sub5, sub6 = st.tabs(["Quadrant", "AMC Map", "Matrix", "Yield", "Health", "Compare"])
+
+            with sub1:
+                df_plot = df_filtered[df_filtered['Current AUM Total (₹)'] > 0].copy()
+                if not df_plot.empty:
+                    fig_scatter = px.scatter(
+                        df_plot,
+                        x='Current AUM Total (₹)',
+                        y='Absolute Return (%)',
+                        size='Current AUM Total (₹)',
+                        color='Performance Quadrant',
+                        hover_name='Mutual Fund Scheme Name',
+                        hover_data=['AMC Name', 'Code_Str', 'NAV (₹)', 'Invested Total (₹)', 'Brokerage Weight'],
+                        color_discrete_map={
+                            "Core Stars": "#16a34a",
+                            "Underperformers": "#d97706",
+                            "Growth Opportunities": "#2563eb",
+                            "Tail Holdings": "#dc2626",
+                        },
+                    )
+                    fig_scatter.add_vline(x=10000000, line_dash="dash", line_color="#94a3b8")
+                    fig_scatter.add_hline(y=10.0, line_dash="dash", line_color="#94a3b8")
+                    fig_scatter.update_layout(height=420, margin=dict(t=15, b=20, l=10, r=10))
+                    st.plotly_chart(fig_scatter, use_container_width=True)
+                else:
+                    st.info("No matching schemes with positive AUM.")
+
+            with sub2:
+                df_plot_tm = df_filtered[df_filtered['Current AUM Total (₹)'] > 0].copy()
+                if not df_plot_tm.empty:
+                    fig_treemap = px.treemap(
+                        df_plot_tm,
+                        path=['AMC Name', 'Mutual Fund Scheme Name'],
+                        values='Current AUM Total (₹)',
+                        color='Current AUM Total (₹)',
+                        color_continuous_scale='Blues',
+                    )
+                    fig_treemap.update_layout(height=420, margin=dict(t=15, b=10, l=10, r=10))
+                    st.plotly_chart(fig_treemap, use_container_width=True)
+                else:
+                    st.info("No matching schemes with positive AUM.")
+
+            with sub3:
+                if not df_filtered.empty:
+                    quad_summary = df_filtered.groupby('Performance Quadrant').agg(
+                        Schemes=('Mutual Fund Scheme Name', 'count'),
+                        AUM=('Current AUM Total (₹)', 'sum'),
+                        Invested=('Invested Total (₹)', 'sum'),
+                        Avg_Weight=('Brokerage Weight', 'mean'),
+                    ).reset_index()
+                    quad_summary['Gain'] = quad_summary['AUM'] - quad_summary['Invested']
+                    quad_summary['Return %'] = np.where(quad_summary['Invested'] > 0, (quad_summary['Gain'] / quad_summary['Invested']) * 100, 0.0)
+                    quad_summary['Share %'] = (quad_summary['AUM'] / (filt_aum if filt_aum > 0 else 1)) * 100
+                    st.dataframe(
+                        quad_summary.style.format({
+                            "AUM": "₹{:,.0f}",
+                            "Invested": "₹{:,.0f}",
+                            "Gain": "₹{:,.0f}",
+                            "Return %": "{:+.2f}%",
+                            "Avg_Weight": "{:.4f}",
+                            "Share %": "{:.2f}%",
+                        }),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+            with sub4:
+                if not df_filtered.empty:
+                    yield_summary = df_filtered.groupby('Yield Band').agg(
+                        Schemes=('Mutual Fund Scheme Name', 'count'),
+                        AUM=('Current AUM Total (₹)', 'sum'),
+                        Weighted_AUM=('Weighted AUM (₹)', 'sum'),
+                        Avg_Return=('Absolute Return (%)', 'mean'),
+                    ).reset_index()
+                    yield_summary['Share %'] = (yield_summary['AUM'] / (filt_aum if filt_aum > 0 else 1)) * 100
+                    yield_summary['Multiplier'] = yield_summary['Weighted_AUM'] / yield_summary['AUM'].replace(0, 1)
+                    st.dataframe(
+                        yield_summary[['Yield Band', 'Schemes', 'AUM', 'Share %', 'Multiplier', 'Avg_Return']].style.format({
+                            "AUM": "₹{:,.0f}",
+                            "Share %": "{:.2f}%",
+                            "Multiplier": "{:.4f}",
+                            "Avg_Return": "{:+.2f}%",
+                        }),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                    low_yield_high_aum = df_filtered[
+                        (df_filtered['Current AUM Total (₹)'] >= 5000000) & (df_filtered['Brokerage Weight'] < 0.90)
+                    ].sort_values(by='Current AUM Total (₹)', ascending=False)
+                    if not low_yield_high_aum.empty:
+                        st.caption("Low-yield watchlist (AUM ≥ ₹50L, Weight < 0.90x)")
+                        st.dataframe(
+                            low_yield_high_aum[['AMC Name', 'Mutual Fund Scheme Name', 'Code_Str', 'Current AUM Total (₹)', 'Absolute Return (%)', 'Brokerage Weight']]
+                            .rename(columns={'Code_Str': 'Code'})
+                            .style.format({"Current AUM Total (₹)": "₹{:,.0f}", "Absolute Return (%)": "{:+.2f}%", "Brokerage Weight": "{:.4f}"}),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+
+            with sub5:
+                if not df_filtered.empty:
+                    c_aum_sorted = df_filtered.sort_values(by='Current AUM Total (₹)', ascending=False)['Current AUM Total (₹)'].values
+                    top10_val = c_aum_sorted[:10].sum() if len(c_aum_sorted) >= 10 else filt_aum
+                    top20_val = c_aum_sorted[:20].sum() if len(c_aum_sorted) >= 20 else filt_aum
+                    hhi_val = ((df_filtered['Current AUM Total (₹)'] / (filt_aum if filt_aum > 0 else 1)) ** 2).sum() * 10000
+                    gainers = len(df_filtered[df_filtered['Unrealized Gain (₹)'] >= 0])
+                    losers = len(df_filtered[df_filtered['Unrealized Gain (₹)'] < 0])
+
+                    hc1, hc2, hc3, hc4 = st.columns(4)
+                    hc1.metric("Top 10 Share", f"{(top10_val / filt_aum * 100) if filt_aum > 0 else 0:.1f}%")
+                    hc2.metric("Top 20 Share", f"{(top20_val / filt_aum * 100) if filt_aum > 0 else 0:.1f}%")
+                    hc3.metric("HHI Index", f"{hhi_val:.0f}", "Balanced" if hhi_val < 1000 else "Concentrated")
+                    hc4.metric("Gain / Loss", f"{gainers} / {losers}")
+
+                    top15 = df_filtered.sort_values(by='Current AUM Total (₹)', ascending=False).head(15)
+                    fig_top15 = px.bar(
+                        top15,
+                        x='Current AUM Total (₹)',
+                        y='Mutual Fund Scheme Name',
+                        orientation='h',
+                        color='Absolute Return (%)',
+                        color_continuous_scale='RdYlGn',
+                    )
+                    fig_top15.update_layout(yaxis={'categoryorder': 'total ascending'}, height=380, margin=dict(t=15, b=20, l=10, r=10))
+                    st.plotly_chart(fig_top15, use_container_width=True)
+
+            with sub6:
+                all_sch = sorted(df_s_explorer['Mutual Fund Scheme Name'].dropna().unique().tolist())
+                compared = st.multiselect("Select schemes to compare", options=all_sch, default=all_sch[:3] if len(all_sch) >= 3 else all_sch)
+                if compared:
+                    df_comp = df_s_explorer[df_s_explorer['Mutual Fund Scheme Name'].isin(compared)].copy()
+                    comp_cols = [
+                        'Mutual Fund Scheme Name', 'AMC Name', 'Code_Str', 'Asset Class',
+                        'NAV (₹)', 'Invested Total (₹)', 'Current AUM Total (₹)',
+                        'Unrealized Gain (₹)', 'Absolute Return (%)', 'Brokerage Weight',
+                        'Weighted AUM (₹)', 'Performance Quadrant',
+                    ]
+                    st.dataframe(
+                        df_comp[comp_cols].rename(columns={'Code_Str': 'Code'}).style.format({
+                            "NAV (₹)": "₹{:,.2f}",
+                            "Invested Total (₹)": "₹{:,.0f}",
+                            "Current AUM Total (₹)": "₹{:,.0f}",
+                            "Unrealized Gain (₹)": "₹{:,.0f}",
+                            "Absolute Return (%)": "{:+.2f}%",
+                            "Brokerage Weight": "{:.4f}",
+                            "Weighted AUM (₹)": "₹{:,.0f}",
+                        }),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+            with st.expander("Scheme data table & CSV export", expanded=False):
+                df_display = df_filtered[[
+                    'Code_Str', 'AMC Name', 'Mutual Fund Scheme Name', 'NAV (₹)',
+                    'Invested Total (₹)', 'Current AUM Total (₹)', 'Unrealized Gain (₹)',
+                    'Absolute Return (%)', 'Brokerage Weight', 'Weighted AUM (₹)',
+                    'Asset Class', 'Performance Quadrant',
+                ]].rename(columns={'Code_Str': 'Code'})
+                st.dataframe(
+                    df_display.style.format({
+                        "NAV (₹)": "₹{:,.2f}",
+                        "Invested Total (₹)": "₹{:,.0f}",
+                        "Current AUM Total (₹)": "₹{:,.0f}",
+                        "Unrealized Gain (₹)": "₹{:,.0f}",
+                        "Absolute Return (%)": "{:+.2f}%",
+                        "Brokerage Weight": "{:.4f}",
+                        "Weighted AUM (₹)": "₹{:,.0f}",
+                    }),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                st.download_button(
+                    label="Download CSV",
+                    data=df_display.to_csv(index=False).encode('utf-8'),
+                    file_name=f"Sahyog_Filtered_Schemes_{datetime.date.today()}.csv",
+                    mime="text/csv",
+                )
+
+        # --- TAB 3: RATIONALIZATION ---
+        with tab2:
+            df_s_calc = df_master_schemes.copy()
+            df_s_calc['Unrealized Gain (₹)'] = df_s_calc['Current AUM Total (₹)'] - df_s_calc['Invested Total (₹)']
+            df_s_calc['Absolute Return (%)'] = (df_s_calc['Unrealized Gain (₹)'] / df_s_calc['Invested Total (₹)'].replace(0, 1)) * 100
+
+            def categorize_scheme_tier(row):
+                aum = row['Current AUM Total (₹)']
+                ret = row['Absolute Return (%)']
+                if aum >= 10000000 and ret >= 10: return "Tier 1: Core (≥ ₹1 Cr & ≥ 10%)"
+                elif aum >= 5000000: return "Tier 2: Maintain (₹50L – ₹1 Cr)"
+                elif aum >= 1000000: return "Tier 3: Review (₹10L – ₹50L)"
+                else: return "Tier 4: Exit (< ₹10L)"
+
+            df_s_calc['Tier'] = df_s_calc.apply(categorize_scheme_tier, axis=1)
+
+            t1_t2 = df_s_calc[df_s_calc['Tier'].str.contains('Tier 1|Tier 2')]
+            t1_t2_aum = t1_t2['Current AUM Total (₹)'].sum()
+            t4_count = len(df_s_calc[df_s_calc['Tier'].str.contains('Tier 4')])
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Core Schemes", f"{len(t1_t2)}")
+            m2.metric("Core Share", f"{(t1_t2_aum / total_aum_base * 100) if total_aum_base > 0 else 0:.1f}%")
+            m3.metric("Core AUM", f"₹{t1_t2_aum:,.0f}")
+            m4.metric("Exit Candidates", f"{t4_count}")
+
+            tier_summary = df_s_calc.groupby('Tier').agg(
+                Schemes=('Mutual Fund Scheme Name', 'count'),
+                AUM=('Current AUM Total (₹)', 'sum'),
+                Invested=('Invested Total (₹)', 'sum'),
+            ).reset_index()
+            tier_summary['Share %'] = (tier_summary['AUM'] / (total_aum_base if total_aum_base > 0 else 1)) * 100
+            tier_summary['Avg Gain %'] = ((tier_summary['AUM'] - tier_summary['Invested']) / tier_summary['Invested'].replace(0, 1)) * 100
+
+            st.dataframe(
+                tier_summary.style.format({"AUM": "₹{:,.0f}", "Invested": "₹{:,.0f}", "Share %": "{:.2f}%", "Avg Gain %": "{:+.2f}%"}),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            col_t1, col_t4 = st.columns(2)
+            with col_t1:
+                st.caption("Core List (Top 25)")
+                core_list = df_s_calc[df_s_calc['Tier'].str.contains('Tier 1')].sort_values(by='Current AUM Total (₹)', ascending=False)
+                st.dataframe(
+                    core_list[['AMC Name', 'Mutual Fund Scheme Name', 'Current AUM Total (₹)', 'Absolute Return (%)']].head(25)
+                    .style.format({"Current AUM Total (₹)": "₹{:,.0f}", "Absolute Return (%)": "{:+.2f}%"}),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            with col_t4:
+                st.caption("Exit Candidates (Bottom 25)")
+                exit_list = df_s_calc[df_s_calc['Tier'].str.contains('Tier 4')].sort_values(by='Current AUM Total (₹)', ascending=True)
+                st.dataframe(
+                    exit_list[['AMC Name', 'Mutual Fund Scheme Name', 'Current AUM Total (₹)', 'Absolute Return (%)']].head(25)
+                    .style.format({"Current AUM Total (₹)": "₹{:,.0f}", "Absolute Return (%)": "{:+.2f}%"}),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+        # --- TAB 4: DISTRIBUTION CODES ---
+        with tab3:
+            df_s_act = df_master_schemes[df_master_schemes['Code'].notna() & (df_master_schemes['Mutual Fund Scheme Name'] != 'Total Book')].copy()
+            df_s_act['Code_Str'] = df_s_act['Code'].apply(clean_int_string)
+            tot_sch_aum = df_s_act['Current AUM Total (₹)'].sum()
+
+            code_summary = df_s_act.groupby('Code_Str').agg(
+                Schemes=('Mutual Fund Scheme Name', 'count'),
+                AUM=('Current AUM Total (₹)', 'sum'),
+                Invested=('Invested Total (₹)', 'sum'),
+                Equity=('Equity AUM (₹)', 'sum'),
+                Debt=('Debt AUM (₹)', 'sum'),
+                Hybrid=('Hybrid AUM (₹)', 'sum'),
+            ).reset_index()
+            code_summary['Share %'] = (code_summary['AUM'] / (tot_sch_aum if tot_sch_aum > 0 else 1)) * 100
+
+            order_map = {'31241': 1, '31241_ot': 2, '19221': 3, '43854': 4, '43854_ot': 5, '72021': 6}
+            code_summary['Sort_Order'] = code_summary['Code_Str'].map(lambda x: order_map.get(str(x), 99))
+            code_summary = code_summary.sort_values(by='Sort_Order').drop(columns=['Sort_Order']).reset_index(drop=True)
+
+            st.dataframe(
+                code_summary.rename(columns={'Code_Str': 'Code'}).style.format({
+                    "AUM": "₹{:,.0f}",
+                    "Invested": "₹{:,.0f}",
+                    "Equity": "₹{:,.0f}",
+                    "Debt": "₹{:,.0f}",
+                    "Hybrid": "₹{:,.0f}",
+                    "Share %": "{:.2f}%",
+                }),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            cc1, cc2 = st.columns(2)
+            with cc1:
+                fig_pie = px.pie(code_summary, names='Code_Str', values='AUM', hole=0.5, color_discrete_sequence=px.colors.sequential.Blues_r)
+                fig_pie.update_layout(height=320, margin=dict(t=15, b=15, l=10, r=10))
+                st.plotly_chart(fig_pie, use_container_width=True)
+            with cc2:
+                df_melt = code_summary.melt(id_vars=['Code_Str'], value_vars=['Equity', 'Hybrid', 'Debt'], var_name='Asset Class', value_name='AUM')
+                fig_stack = px.bar(df_melt, x='Code_Str', y='AUM', color='Asset Class', barmode='stack', color_discrete_sequence=['#1F4E79', '#5B8FB9', '#CBD5E1'])
+                fig_stack.update_layout(height=320, margin=dict(t=15, b=15, l=10, r=10), xaxis_title="Code")
+                st.plotly_chart(fig_stack, use_container_width=True)
+
+        # --- TAB 5: TEAM ---
+        with tab4:
+            partner_perf = df_master_clients.groupby('Partner/Employee').agg(
+                AUM=('Current Total AUM', 'sum'),
+                Clients=('Investor Name', 'count'),
+                Avg_Ticket=('Current Total AUM', 'mean'),
+            ).reset_index().sort_values(by='AUM', ascending=False)
+            st.dataframe(
+                partner_perf.style.format({"AUM": "₹{:,.0f}", "Avg_Ticket": "₹{:,.0f}"}),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        # --- TAB 6: SEGMENTS ---
+        with tab5:
+            def categorize_client(val):
+                if val >= 50000000: return "Ultra HNI (> ₹5 Cr)"
+                elif val >= 10000000: return "HNI (₹1 Cr – ₹5 Cr)"
+                elif val >= 2500000: return "Affluent (₹25L – ₹1 Cr)"
+                else: return "Retail (< ₹25L)"
+
+            df_c_seg = df_master_clients.copy()
+            df_c_seg['Tier'] = df_c_seg['Current Total AUM'].apply(categorize_client)
+            tier_perf = df_c_seg.groupby('Tier').agg(
+                AUM=('Current Total AUM', 'sum'),
+                Accounts=('Investor Name', 'count'),
+            ).reset_index()
+            tier_perf['Share %'] = (tier_perf['AUM'] / (total_client_aum_base if total_client_aum_base > 0 else 1)) * 100
+            st.dataframe(
+                tier_perf.style.format({"AUM": "₹{:,.0f}", "Share %": "{:.2f}%"}),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        # --- TAB 7: AMCs ---
+        with tab6:
+            amc_grouped = df_master_schemes.groupby('AMC Name')['Current AUM Total (₹)'].sum().reset_index().sort_values(by='Current AUM Total (₹)', ascending=False).head(10)
+            amc_grouped['Share %'] = (amc_grouped['Current AUM Total (₹)'] / (total_aum_base if total_aum_base > 0 else 1)) * 100
+            st.dataframe(
+                amc_grouped.rename(columns={'Current AUM Total (₹)': 'AUM'}).style.format({"AUM": "₹{:,.0f}", "Share %": "{:.2f}%"}),
+                use_container_width=True,
+                hide_index=True,
+            )
