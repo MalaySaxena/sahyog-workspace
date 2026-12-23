@@ -1,4 +1,8 @@
 streamlit
 pandas
+numpy
 openpyxl
 plotly
+gspread
+google-auth
+google-api-python-client
